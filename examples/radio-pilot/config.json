@@ -1,4 +1,4 @@
 {
-  "approved_hosts": ["stream.ltbr.fm", "mugenradio.com"],
+  "approved_hosts": ["stream.ltbr.fm", "mugenradio.com", "interactive-examples.mdn.mozilla.net"],
   "sources": ["channels.m3u"]
 }

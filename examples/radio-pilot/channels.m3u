@@ -5,3 +5,5 @@ https://stream.ltbr.fm/live
 https://stream.ltbr.fm/live-nodj
 #EXTINF:-1 radio="true" group-title="Music",Music: MUGEN Radio (AI-generated) — mugenradio.com
 https://mugenradio.com/hls/live.m3u8
+#EXTINF:-1 group-title="Test",Test - Flower video
+https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4
