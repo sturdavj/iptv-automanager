@@ -188,7 +188,7 @@ class ValidationTests(unittest.TestCase):
             (root / "local.m3u").write_text(
                 f'#EXTM3U\n#EXTINF:-1 tvg-id="world",World News\n{self.url}/hls\n'
                 f'#EXTINF:-1 group-title="Sports",Movie Channel\n{self.url}/media\n'
-                f'#EXTINF:-1,Aurora\n{self.url}/range\n',
+                f'#EXTINF:-1 radio="true",Aurora\n{self.url}/range\n',
                 encoding="utf-8",
             )
             config = root / "sources.json"
@@ -216,7 +216,8 @@ class ValidationTests(unittest.TestCase):
             self.assertIn('tvg-id="world" group-title="News"', playlist)
             self.assertIn('tvg-id="cinema" group-title="Movies;Entertainment"', playlist)
             self.assertNotIn('group-title="Sports"', playlist)
-            self.assertIn('group-title="Other",Aurora', playlist)
+            self.assertIn('radio="true" group-title="Other",Aurora', playlist)
+            self.assertEqual(playlist.count('radio='), 1)
             report = json.loads((root / "report.json").read_text())
             self.assertEqual(report["imported_channels"], 4)
             self.assertEqual(report["unique_channels"], 3)

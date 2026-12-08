@@ -269,7 +269,7 @@ def build_playlist(channels: list[Channel], overrides: dict | None = None,
                    metadata: dict | None = None) -> str:
     lines = ["#EXTM3U"]
     for channel in channels:
-        attrs = {key: channel.attrs[key] for key in ("tvg-id", "tvg-name", "tvg-logo")
+        attrs = {key: channel.attrs[key] for key in ("tvg-id", "tvg-name", "tvg-logo", "radio")
                  if channel.attrs.get(key)}
         attrs["group-title"] = ";".join(categorize(channel, overrides, metadata))
         attributes = " ".join(f'{key}="{value.replace(chr(34), chr(39))}"'

@@ -1,0 +1,4 @@
+{
+  "approved_hosts": ["stream.ltbr.fm", "mugenradio.com"],
+  "sources": ["channels.m3u"]
+}
