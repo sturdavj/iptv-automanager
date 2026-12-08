@@ -35,10 +35,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Restore validation state
+        run: |
+          ref=refs/heads/playlist-output
+          previous=$(git ls-remote origin "$ref")
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags origin "$ref"
+            if git cat-file -e FETCH_HEAD:validation-state.json; then
+              git show FETCH_HEAD:validation-state.json > validation-state.json
+            fi
+          fi
       - name: Build playlist
-        run: python -m iptv_manager --config sources.json --output playlist.m3u --report report.json
-      - name: Publish playlist and report
-        run: bash scripts/publish-playlist.sh playlist.m3u report.json
+        id: refresh
+        run: python -m iptv_manager --config sources.json --output playlist.m3u --report report.json --state validation-state.json
+      - name: Publish refresh results
+        if: ${{ !cancelled() && (steps.refresh.outcome == 'success' || steps.refresh.outcome == 'failure') }}
+        run: bash scripts/publish-playlist.sh playlist.m3u report.json validation-state.json
       - name: Upload refresh report
         if: always()
         uses: actions/upload-artifact@v4

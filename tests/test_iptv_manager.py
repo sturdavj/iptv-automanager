@@ -47,7 +47,7 @@ class PlaylistTests(unittest.TestCase):
             '#EXTINF:-1,Unlisted\nhttps://example.test/other\n'
         )
         playlist = build_playlist(entries)
-        for category in ("Music;Sports", "Local", "Other"):
+        for category in ("Music", "Local", "Other"):
             self.assertIn(f'group-title="{category}"', playlist)
 
 
@@ -56,7 +56,7 @@ class PlaylistTests(unittest.TestCase):
             '#EXTINF:-1 tvg-id="metro" genre="Sports|Culture",MÉTRO_News\n'
             'https://example.test/live\n'
         )
-        self.assertEqual(categorize(channel), ["Sports", "Culture", "News"])
+        self.assertEqual(categorize(channel), ["Sports", "Culture"])
         by_name = category_overrides({"category_overrides": {"Métro News": ["Local", "News"]}})
         self.assertEqual(categorize(channel, by_name), ["Local", "News"])
         by_name["id:metro"] = ["Override"]
@@ -97,6 +97,9 @@ class PlaylistTests(unittest.TestCase):
 
 class StreamHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in self.server.unavailable:
+            self.send_error(503)
+            return
         if self.path in {"/gone", "/busy", "/limited"}:
             self.send_error({"/gone": 410, "/busy": 503, "/limited": 429}[self.path])
             return
@@ -141,6 +144,7 @@ class ValidationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StreamHandler)
         cls.server.outside_requested = False
+        cls.server.unavailable = set()
         cls.worker = Thread(target=cls.server.serve_forever, daemon=True)
         cls.worker.start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}"
@@ -183,7 +187,8 @@ class ValidationTests(unittest.TestCase):
             root = Path(directory)
             (root / "local.m3u").write_text(
                 f'#EXTM3U\n#EXTINF:-1 tvg-id="world",World News\n{self.url}/hls\n'
-                f'#EXTINF:-1,Movie Channel\n{self.url}/media\n',
+                f'#EXTINF:-1 group-title="Sports",Movie Channel\n{self.url}/media\n'
+                f'#EXTINF:-1,Aurora\n{self.url}/range\n',
                 encoding="utf-8",
             )
             config = root / "sources.json"
@@ -191,28 +196,34 @@ class ValidationTests(unittest.TestCase):
             (root / "guide.xml.gz").write_bytes(gzip.compress(
                 b'<tv><channel id="cinema"><display-name>Movie Channel</display-name></channel></tv>'
             ))
+            (root / "publisher-categories.json").write_text(
+                json.dumps({"id:cinema": ["Movies", "Entertainment"]})
+            )
             config.write_text(json.dumps({
                 "approved_hosts": list(self.hosts),
                 "sources": [self.url + "/playlist", "local.m3u"],
                 "xmltv": "guide.xml.gz",
-                "category_overrides": {"id:cinema": ["Movies", "Entertainment"]},
+                "channel_metadata": "publisher-categories.json",
             }), encoding="utf-8")
             subprocess.run(
                 [sys.executable, "-m", "iptv_manager", "--config", str(config),
-                 "--output", str(output), "--report", str(root / "report.json")],
+                 "--output", str(output), "--report", str(root / "report.json"),
+                 "--state", str(root / "state.json")],
                 check=True, capture_output=True,
             )
             playlist = output.read_text(encoding="utf-8")
-            self.assertEqual(playlist.count("#EXTINF"), 2)
+            self.assertEqual(playlist.count("#EXTINF"), 3)
             self.assertIn('tvg-id="world" group-title="News"', playlist)
             self.assertIn('tvg-id="cinema" group-title="Movies;Entertainment"', playlist)
+            self.assertNotIn('group-title="Sports"', playlist)
+            self.assertIn('group-title="Other",Aurora', playlist)
             report = json.loads((root / "report.json").read_text())
-            self.assertEqual(report["imported_channels"], 3)
-            self.assertEqual(report["unique_channels"], 2)
+            self.assertEqual(report["imported_channels"], 4)
+            self.assertEqual(report["unique_channels"], 3)
             self.assertEqual(report["duplicates_removed"], 1)
-            self.assertEqual(report["validation"]["available"], 2)
+            self.assertEqual(report["validation"]["available"], 3)
             self.assertEqual(report["epg"]["matched"], 1)
-            self.assertEqual(report["category_counts"], {"News": 1, "Movies": 1, "Entertainment": 1})
+            self.assertEqual(report["category_counts"], {"News": 1, "Movies": 1, "Entertainment": 1, "Other": 1})
 
     def test_failed_refresh_keeps_previous_output(self):
         with TemporaryDirectory() as directory:
@@ -221,7 +232,8 @@ class ValidationTests(unittest.TestCase):
             output = root / "playlist.m3u"
             report_file = root / "report.json"
             command = [sys.executable, "-m", "iptv_manager", "--config", str(config),
-                       "--output", str(output), "--report", str(report_file)]
+                       "--output", str(output), "--report", str(report_file),
+                       "--state", str(root / "state.json")]
             config.write_text(json.dumps({
                 "approved_hosts": list(self.hosts), "sources": ["local.m3u"],
             }))
@@ -232,13 +244,14 @@ class ValidationTests(unittest.TestCase):
             previous = output.read_bytes()
             self.assertEqual(json.loads(report_file.read_text())["validation"]["broken"], 1)
             self.assertNotIn(b"Gone", previous)
-            source.write_text(available + f"#EXTINF:-1,Busy\n{self.url}/busy\n")
+            source.write_text(available + f"#EXTINF:-1,Busy\n{self.url}/busy\n"
+                              f"#EXTINF:-1,Limited\n{self.url}/limited\n")
             failed = subprocess.run(command, capture_output=True)
             self.assertEqual(failed.returncode, 1)
             self.assertEqual(output.read_bytes(), previous)
             report = json.loads(report_file.read_text())
-            self.assertEqual(report["failure"], "temporary_stream_failures")
-            self.assertEqual(report["validation_reasons"], {"http_503": 1, "media_response": 1})
+            self.assertEqual(report["failure"], "widespread_stream_failures")
+            self.assertEqual(report["validation_reasons"], {"http_429": 1, "http_503": 1, "media_response": 1})
             source.unlink()
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
             self.assertEqual(output.read_bytes(), previous)
@@ -246,6 +259,44 @@ class ValidationTests(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             self.assertEqual(output.read_bytes(), previous)
             self.assertEqual(json.loads(report_file.read_text())["outcome"], "unconfigured")
+
+
+    def test_isolated_failure_quarantines_and_restores_only_the_affected_feed(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "sources.json"
+            output = root / "playlist.m3u"
+            report_file = root / "report.json"
+            state = root / "state.json"
+            source = root / "local.m3u"
+            command = [sys.executable, "-m", "iptv_manager", "--config", str(config),
+                       "--output", str(output), "--report", str(report_file), "--state", str(state)]
+            config.write_text(json.dumps({
+                "approved_hosts": list(self.hosts), "sources": [source.name],
+            }))
+            playlist = (f'#EXTM3U\n#EXTINF:-1 tvg-id="same",Metro East\n{self.url}/hls\n'
+                        f'#EXTINF:-1 tvg-id="same",Metro West\n{self.url}/media\n')
+            source.write_text(playlist)
+            subprocess.run(command, check=True, capture_output=True)
+            self.addCleanup(self.server.unavailable.clear)
+            self.server.unavailable.add("/hls")
+            for streak in range(1, 4):
+                source.write_text(playlist.replace("Metro West", f"Metro West {streak}"))
+                subprocess.run(command, check=True, capture_output=True)
+                report = json.loads(report_file.read_text())
+                entries = output.read_text()
+                self.assertIn(f"Metro West {streak}", entries)
+                self.assertEqual("Metro East" in entries, streak < 3)
+                self.assertEqual(report["carried_forward"], int(streak < 3))
+                self.assertEqual(report["quarantined"], int(streak == 3))
+                per_feed = json.loads(state.read_text())
+                self.assertEqual(sorted(entry["consecutive_failures"] for entry in per_feed.values()),
+                                 [0, streak])
+                self.assertNotIn(self.url, state.read_text())
+            self.server.unavailable.clear()
+            subprocess.run(command, check=True, capture_output=True)
+            self.assertIn("Metro East", output.read_text())
+            self.assertEqual(json.loads(report_file.read_text())["restored"], 1)
 
 
 if __name__ == "__main__":

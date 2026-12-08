@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import gzip
+from hashlib import sha256
 from http.client import HTTPException
 import io
 import json
@@ -35,6 +36,7 @@ MAX_PLAYLIST_BYTES = 8 * 1024 * 1024
 MAX_XMLTV_BYTES = 64 * 1024 * 1024
 GROUP_SEPARATOR = re.compile(r"[;|]")
 FEED_METADATA = ("tvg-id", "tvg-country", "tvg-region", "tvg-language", "tvg-shift")
+QUARANTINE_AFTER = 3
 VALIDATION_STATUSES = ("available", "temporary", "broken", "rejected")
 
 
@@ -97,26 +99,31 @@ def epg_name(value: str) -> str:
     return re.sub(r"(?: (?:hd|sd|uhd|fhd|4k))+$", "", normalize_name(value))
 
 
-def categorize(channel: Channel, overrides: dict[str, list[str]] | None = None) -> list[str]:
-    overrides = overrides or {}
+def categorize(channel: Channel, overrides: dict | None = None,
+               metadata: dict | None = None) -> list[str]:
     channel_id = channel.attrs.get("tvg-id")
-    for key in (f"id:{channel_id}" if channel_id else "", normalize_name(channel.name),
-                normalize_name(channel.attrs.get("tvg-name", ""))):
-        if key in overrides:
-            return overrides[key]
-    labels = {}
-    for field in ("group-title", "tvg-category", "category", "genre", "tvg-genre"):
-        for value in GROUP_SEPARATOR.split(channel.attrs.get(field, "")):
-            value = value.strip()
-            if not value:
-                continue
-            matches = infer_categories(value)
-            for label in matches or [value]:
-                labels.setdefault(normalize_name(label), label)
-    for value in (channel.name, channel.attrs.get("tvg-name", "")):
-        for label in infer_categories(value):
-            labels.setdefault(normalize_name(label), label)
-    return list(labels.values()) or ["Other"]
+    keys = [f"id:{channel_id}"] if channel_id else []
+    keys.extend(filter(None, (normalize_name(channel.attrs.get("tvg-name", "")),
+                              normalize_name(channel.name))))
+    for mapping in (overrides or {}, metadata or {}):
+        for key in keys:
+            if key in mapping:
+                return mapping[key]
+    for fields in (("tvg-category", "category", "genre", "tvg-genre"), ("group-title",)):
+        labels = {}
+        for field in fields:
+            for value in GROUP_SEPARATOR.split(channel.attrs.get(field, "")):
+                label = value.strip()
+                if label:
+                    for category in infer_categories(label) or [label]:
+                        labels.setdefault(normalize_name(category), category)
+        if labels:
+            return list(labels.values())
+    labels = dict.fromkeys(
+        category for value in (channel.attrs.get("tvg-name", ""), channel.name)
+        for category in infer_categories(value)
+    )
+    return list(labels) or ["Other"]
 
 
 def infer_categories(value: str) -> list[str]:
@@ -258,15 +265,16 @@ def validate_stream(url: str, approved_hosts: set[str]) -> Validation:
         return Validation("temporary", "network_error")
 
 
-def build_playlist(channels: list[Channel], overrides: dict | None = None) -> str:
+def build_playlist(channels: list[Channel], overrides: dict | None = None,
+                   metadata: dict | None = None) -> str:
     lines = ["#EXTM3U"]
     for channel in channels:
         attrs = {key: channel.attrs[key] for key in ("tvg-id", "tvg-name", "tvg-logo")
                  if channel.attrs.get(key)}
-        attrs["group-title"] = ";".join(categorize(channel, overrides))
-        metadata = " ".join(f'{key}="{value.replace(chr(34), chr(39))}"'
+        attrs["group-title"] = ";".join(categorize(channel, overrides, metadata))
+        attributes = " ".join(f'{key}="{value.replace(chr(34), chr(39))}"'
                             for key, value in attrs.items())
-        lines.extend((f"#EXTINF:-1 {metadata},{channel.name}", channel.url))
+        lines.extend((f"#EXTINF:-1 {attributes},{channel.name}", channel.url))
     return "\n".join(lines) + "\n"
 
 
@@ -291,7 +299,10 @@ def load_sources(config: dict, config_dir: Path, hosts: set[str]) -> list[Channe
         playlist_text = data.decode("utf-8-sig")
         if not playlist_text.lstrip().startswith("#EXTM3U"):
             raise ValueError("Source does not begin with #EXTM3U")
-        channels.extend(parse_m3u(playlist_text, base_url))
+        entries = parse_m3u(playlist_text, base_url)
+        if not entries:
+            raise ValueError("Source contains no channel entries")
+        channels.extend(entries)
     return channels
 
 
@@ -306,8 +317,12 @@ def load_xmltv(source: str, config_dir: Path, hosts: set[str]) -> tuple[dict, di
 
 
 def category_overrides(config: dict) -> dict[str, list[str]]:
+    return category_mapping(config.get("category_overrides", {}))
+
+
+def category_mapping(mapping: dict) -> dict[str, list[str]]:
     overrides = {}
-    for key, labels in config.get("category_overrides", {}).items():
+    for key, labels in mapping.items():
         if (not isinstance(labels, list) or not labels
                 or any(not isinstance(label, str) or not label.strip()
                        or GROUP_SEPARATOR.search(label) or len(label.splitlines()) != 1
@@ -329,35 +344,79 @@ def atomic_write(path: Path, content: str) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def refresh(config: dict, config_dir: Path, report: dict) -> str | None:
+def feed_key(channel: Channel) -> str:
+    # Distinct endpoints and explicit regional variants get independent streaks.
+    identity = (endpoint_key(channel.url), [channel.attrs.get(key) for key in FEED_METADATA])
+    return sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def update_history(channels: list[Channel], keys: list[str], results: dict,
+                   history: dict, report: dict) -> list[Channel]:
+    playable = []
+    counts = dict(carried_forward=0, quarantined=0, restored=0)
+    updated = {}
+    for channel, key in zip(channels, keys):
+        previous = history.get(key, {})
+        status = results[channel.url].status
+        failures = previous.get("consecutive_failures", 0)
+        seen_available = previous.get("seen_available", False)
+        if status == "available":
+            counts["restored"] += failures >= QUARANTINE_AFTER
+            failures = 0
+            seen_available = True
+            playable.append(channel)
+        else:
+            failures += 1
+            if failures >= QUARANTINE_AFTER:
+                counts["quarantined"] += 1
+            elif status == "temporary" and seen_available:
+                counts["carried_forward"] += 1
+                playable.append(channel)
+        updated[key] = dict(consecutive_failures=failures, seen_available=seen_available,
+                            last_status=status)
+    history.clear()
+    history.update(updated)
+    report.update(counts)
+    return playable
+
+
+def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str | None:
     hosts = {host.lower() for host in config["approved_hosts"]}
+    if not config["sources"]:
+        report["outcome"] = "unconfigured"
+        return None
     overrides = category_overrides(config)
+    metadata = {}
+    if source := config.get("channel_metadata"):
+        data, _ = read_source(source, config_dir, hosts, MAX_PLAYLIST_BYTES)
+        metadata = category_mapping(json.loads(data))
     imported = load_sources(config, config_dir, hosts)
     channels = deduplicate(imported)
+    keys = [feed_key(channel) for channel in channels]
     report.update(imported_channels=len(imported), unique_channels=len(channels),
                   duplicates_removed=len(imported) - len(channels))
     guide = config.get("xmltv")
     epg_index = load_xmltv(guide, config_dir, hosts) if guide else ({}, {})
     report["epg"] = match_epg(channels, epg_index)
-    urls = dict.fromkeys(channel.url for channel in channels)
+    urls = {endpoint_key(channel.url): channel.url for channel in channels}
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = dict(zip(urls, pool.map(lambda url: validate_stream(url, hosts), urls)))
+        probes = dict(zip(urls, pool.map(lambda url: validate_stream(url, hosts), urls.values())))
+    results = {channel.url: probes[endpoint_key(channel.url)] for channel in channels}
     statuses = Counter(results[channel.url].status for channel in channels)
     reasons = Counter(results[channel.url].reason for channel in channels)
     report["validation"] = {status: statuses[status] for status in VALIDATION_STATUSES}
     report["validation_reasons"] = dict(sorted(reasons.items()))
-    playable = [channel for channel in channels if results[channel.url].status == "available"]
-    counts = Counter(label for channel in playable for label in categorize(channel, overrides))
+    playable = update_history(channels, keys, results, history, report)
+    counts = Counter(label for channel in playable for label in categorize(channel, overrides, metadata))
     report["eligible_channels"] = len(playable)
     report["category_counts"] = dict(sorted(counts.items()))
-    if not config["sources"]:
-        report["outcome"] = "unconfigured"
-    elif statuses["temporary"]:
-        report.update(outcome="failed", failure="temporary_stream_failures")
+    failed_endpoints = sum(result.status in {"temporary", "broken"} for result in probes.values())
+    if failed_endpoints >= 2 and failed_endpoints * 2 >= len(probes):
+        report["failure"] = "widespread_stream_failures"
     elif not playable:
-        report.update(outcome="failed", failure="no_available_channels")
+        report["failure"] = "no_available_channels"
     else:
-        playlist = build_playlist(playable, overrides)
+        playlist = build_playlist(playable, overrides, metadata)
         report["outcome"] = "updated"
         return playlist
     return None
@@ -368,20 +427,28 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path("sources.json"))
     parser.add_argument("--output", type=Path, default=Path("playlist.m3u"))
     parser.add_argument("--report", type=Path, default=Path("report.json"))
+    parser.add_argument("--state", type=Path, default=Path("validation-state.json"))
     args = parser.parse_args()
-    if args.report.resolve() in {args.output.resolve(), args.config.resolve()}:
-        parser.error("--report must differ from --output and --config")
-    if args.output.resolve() == args.config.resolve():
-        parser.error("--output must differ from --config")
+    if len({path.resolve() for path in (args.report, args.output, args.config, args.state)}) != 4:
+        parser.error("--report, --output, --config and --state must use distinct paths")
     report = {"outcome": "failed"}
     playlist = None
     try:
         config = json.loads(args.config.read_text(encoding="utf-8"))
-        playlist = refresh(config, args.config.parent, report)
+        try:
+            history = json.loads(args.state.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            history = {}
+        before = json.dumps(history, sort_keys=True)
+        playlist = refresh(config, args.config.parent, report, history)
+        state = json.dumps(history, sort_keys=True)
+        if state != before:
+            atomic_write(args.state, state + "\n")
     except (OSError, HTTPException, AttributeError, KeyError, TypeError, ValueError,
             EOFError, ElementTree.ParseError, zlib.error) as error:
         # Source URLs and error details can contain query parameters.
-        report["failure"] = type(error).__name__
+        report.update(outcome="failed", failure=type(error).__name__)
+        playlist = None
     try:
         atomic_write(args.report, json.dumps(report, indent=2) + "\n")
     except OSError:

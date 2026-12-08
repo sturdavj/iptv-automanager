@@ -22,6 +22,7 @@ using reserved placeholder domains:
   "approved_hosts": ["publisher.example", "cdn.publisher.example"],
   "sources": ["https://publisher.example/channels.m3u", "local-channels.m3u"],
   "xmltv": "https://publisher.example/guide.xml.gz",
+  "channel_metadata": "publisher-categories.json",
   "category_overrides": {
     "Metro News HD": ["Local", "News"],
     "id:metro.sports": ["Local", "Sports"]
@@ -29,10 +30,23 @@ using reserved placeholder domains:
 }
 ```
 
-Category inference uses source groups, genre and category tags, and normalized
-channel names. A channel can belong to several groups. Unrecognized source
-groups are preserved. Overrides replace inferred categories for that channel.
-An exact `id:` key takes precedence over a normalized name key.
+Set `channel_metadata` to a local JSON catalog or an approved public URL.
+Build the catalog from verified publisher channel descriptions or classifications.
+Its keys are exact `id:` identifiers or normalized channel names, and values are
+lists of categories. For example:
+
+```json
+{
+  "id:metro.sports": ["Sports"],
+  "Metro Civic": ["Local", "Public Affairs"]
+}
+```
+
+Category overrides take precedence, followed by the verified catalog, structured
+M3U genre and category tags, and the source group. Name-based inference is used
+only when metadata supplies no category. Channels with no match are assigned
+to `Other`. Within each mapping, an exact `id:` key takes precedence over a
+normalized name.
 
 When `xmltv` is set, the manager reads an XMLTV or gzip-compressed XMLTV file
 from that URL or local path. Existing EPG identifiers are preserved. Channels
@@ -43,7 +57,7 @@ markers remain part of the match. Ambiguous matches are left unassigned.
 ## Generate and inspect a playlist
 
 ```sh
-python -m iptv_manager --config sources.json --output playlist.m3u --report report.json
+python -m iptv_manager --config sources.json --output playlist.m3u --report report.json --state validation-state.json
 ```
 
 The manager resolves relative stream URLs in remote playlists. It merges
@@ -62,15 +76,25 @@ Validation makes a bounded HTTP probe. The report counts these results:
 | Broken | The endpoint returned HTTP 404 or 410 during the probe. |
 | Rejected | The URL or redirect failed the approved-host policy. |
 
-The probe checks manifest availability without fetching HLS segments. Confirmed
-broken and rejected entries are excluded. An input error, a temporary stream
-failure, or a run without any available channels leaves the last successful
-playlist in place. A temporary result defers the entire refresh so a brief
-outage cannot remove a channel from the published playlist.
+The probe checks manifest availability without fetching HLS segments. A previously
+validated feed stays in the playlist through its first two consecutive temporary
+failures. Broken and rejected feeds are excluded immediately. After three
+consecutive failed probes, a feed is quarantined. Each refresh still probes
+quarantined feeds, and a successful probe resets the streak and restores the
+feed. Alternative endpoints and feeds with distinct regional metadata have
+independent validation streaks.
+
+An input error, an empty configured source, no eligible channels, or a
+widespread outage preserves the last successful playlist. An outage is
+widespread when at least two distinct endpoints return temporary or broken
+results and those results account for at least half of the probed endpoints.
+Completed probes still update validation streaks. The state file stores
+hashed feed identifiers, failure streaks, and the most recent status.
 
 The JSON report shows the refresh outcome, imported and unique channel counts,
 duplicates removed, eligible channel and category counts, validation statuses
-and reasons, and EPG matching totals. A channel in multiple groups contributes
+and reasons, EPG matching totals, and counts of carried-forward, quarantined,
+and restored feeds. A channel in multiple groups contributes
 to each category count. If a refresh fails after validation, the counts
 describe that attempt.
 
@@ -84,9 +108,11 @@ branch and activates these URLs:
 - [Kodi playlist](https://raw.githubusercontent.com/sturdavj/iptv-automanager/playlist-output/playlist.m3u)
 - [Latest published report](https://raw.githubusercontent.com/sturdavj/iptv-automanager/playlist-output/report.json)
 
-Each successful refresh publishes the two files in one branch commit. The
-workflow also uploads a report artifact for each refresh that produced a
-report, including failed attempts. GitHub must allow Actions to write the
+Each successful refresh publishes the playlist, report, and validation state in
+one branch commit. A failed refresh can update validation state on the branch
+while preserving the published playlist and report. The workflow also uploads
+a report artifact for each refresh that produced a report, including failed
+attempts. GitHub must allow Actions to write the
 `playlist-output` branch.
 
 In Kodi, enable **PVR IPTV Simple Client**, set its M3U playlist location to the
