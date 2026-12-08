@@ -1,4 +1,6 @@
 {
   "approved_hosts": [],
-  "sources": []
+  "sources": [],
+  "xmltv": null,
+  "category_overrides": {}
 }

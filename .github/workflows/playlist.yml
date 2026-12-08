@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  playlist:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,13 +21,28 @@ jobs:
           python-version: '3.11'
       - name: Run tests
         run: python -m unittest discover -s tests -v
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    needs: tests
+    runs-on: ubuntu-latest
+    concurrency:
+      group: playlist-output
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Build playlist
-        if: github.event_name != 'pull_request'
-        run: python -m iptv_manager --config sources.json --output playlist.m3u
-      - name: Upload playlist
-        if: github.event_name != 'pull_request'
+        run: python -m iptv_manager --config sources.json --output playlist.m3u --report report.json
+      - name: Publish playlist and report
+        run: bash scripts/publish-playlist.sh playlist.m3u report.json
+      - name: Upload refresh report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: kodi-playlist
-          path: playlist.m3u
-          if-no-files-found: error
+          name: refresh-report
+          path: report.json
+          if-no-files-found: ignore
