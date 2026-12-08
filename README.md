@@ -142,7 +142,8 @@ python -m offline_organizer first.m3u second.m3u
 python -m offline_organizer first.m3u second.m3u --output organized.m3u
 ```
 
-Each entry gets one primary group. Semicolons and pipes separate source
+The offline preview assigns each entry one primary group for simpler browsing.
+The standard refresh continues to support multiple categories. Semicolons and pipes separate source
 categories. For combined or merged labels the first applicable group in this
 order wins: News & weather (including business), Sports, Kids & family, Faith,
 Government, Music, Movies & series, Learning & documentaries, Entertainment,
@@ -152,9 +153,11 @@ Merging requires identical URL text (including request options), duration,
 playback settings and ordered directives. Names must match exactly after
 allowing a trailing resolution or availability annotation to fill a missing
 annotation. Conflicting annotations keep both entries. Nonempty descriptive
-attributes such as ID, language, region and logo must agree. A unique compatible
-match can fill missing descriptive fields and pool group labels. Ambiguous
-matches, alternate URLs and conflicting settings stay separate.
+attributes such as ID, language, region and logo must agree. All inputs are examined before merging: when a field has competing
+nonempty values in otherwise matching records, entries missing that field form
+their own group of duplicates. The same rule applies to competing name
+annotations. Compatible records can fill blank fields and pool group labels.
+Alternate URLs and conflicting settings stay separate.
 
 The offline reader accepts absolute HTTP(S) feed URLs, quoted channel attributes,
 VLC user-agent/referrer directives and selected Kodi inputstream properties.

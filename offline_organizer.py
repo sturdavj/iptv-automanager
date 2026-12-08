@@ -135,32 +135,47 @@ def read_entries(path, headers):
 
 def organize(paths):
     buckets = defaultdict(list)
-    entries = []
+    records = []
     headers = Counter()
-    imported = 0
     for path in paths:
-        before = imported
+        before = len(records)
         for entry in read_entries(path, headers):
-            imported += 1
-            candidates = buckets[entry.key()]
-            matches = [old for old in candidates if (
-                old.name == entry.name or not SUFFIX.search(old.name) or not SUFFIX.search(entry.name)
-            ) and all(
-                not (old.attrs.get(k) and entry.attrs.get(k)) or old.attrs[k] == entry.attrs[k]
-                for k in DESCRIPTIVE)]
-            if len(matches) == 1:
-                old = matches[0]
-                old.labels.extend(entry.labels)
-                if SUFFIX.search(entry.name):
-                    old.name = entry.name
-                for k, v in entry.attrs.items():
-                    if v and not old.attrs.get(k):
-                        old.attrs[k] = v
-            else:
-                candidates.append(entry)
-                entries.append(entry)
-        if imported == before:
+            records.append(entry)
+            buckets[entry.key()].append(entry)
+        if len(records) == before:
             raise InvalidPlaylist("empty input playlist")
+
+    # Learn all conflicting fields before filling blanks or pooling labels.
+    # Only conflict fields take part in the second-pass partition.
+    retained = set()
+    for bucket in buckets.values():
+        observed = defaultdict(set)
+        details = []
+        for entry in bucket:
+            values = {k: v for k, v in entry.attrs.items() if k in DESCRIPTIVE and v}
+            suffix = SUFFIX.search(entry.name)
+            if suffix:
+                values["suffix"] = suffix[0]
+            for field, value in values.items():
+                observed[field].add(value)
+            details.append(values)
+        conflicts = sorted(k for k, values in observed.items() if len(values) > 1)
+        partitions = {}
+        for entry, values in zip(bucket, details):
+            signature = tuple(values.get(k) for k in conflicts)
+            if signature not in partitions:
+                partitions[signature] = entry
+                retained.add(id(entry))
+                continue
+            old = partitions[signature]
+            old.labels.extend(entry.labels)
+            if "suffix" in values:
+                old.name = entry.name
+            for k, v in entry.attrs.items():
+                if v and not old.attrs.get(k):
+                    old.attrs[k] = v
+    entries = [entry for entry in records if id(entry) in retained]
+    imported = len(records)
     counts = Counter(group_for(entry.labels) for entry in entries)
     return entries, {"imported": imported, "retained": len(entries),
                      "duplicates_removed": imported - len(entries), "groups": counts,

@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from itertools import permutations
 import io
 import json
 from pathlib import Path
@@ -51,6 +52,27 @@ class OfflineTests(unittest.TestCase):
         self.src.write_text(result)
         self.assertEqual(self.run_cli()["groups"], report["groups"])
         self.assertEqual(self.out.read_text(), result)
+
+    def test_ambiguous_details_do_not_absorb_labels_in_any_source_order(self):
+        for field, variants in (
+            ("region", [("City", ""), ("City", ' tvg-region="East"'), ("City", ' tvg-region="West"')]),
+            ("suffix", [("City", ""), ("City (720p)", ""), ("City (1080p)", "")]),
+        ):
+            sources = []
+            for index, ((name, attrs), group) in enumerate(zip(variants, ["Sports", "News", "Music"])):
+                path = self.root / f"{index}.m3u"
+                path.write_text(f'#EXTM3U\n#EXTINF:-1{attrs} group-title="{group}",{name}\n'
+                                'https://station.invalid/city\n')
+                sources.append(path)
+            expected = {("City", "", "Sports"),
+                        (variants[1][0], "East" if field == "region" else "", "News & weather"),
+                        (variants[2][0], "West" if field == "region" else "", "Music")}
+            for order in permutations(sources):
+                with self.subTest(field=field, order=order):
+                    entries, report = offline.organize(order)
+                    self.assertEqual(report["retained"], 3)
+                    self.assertEqual({(e.name, e.attrs.get("tvg-region", ""), offline.group_for(e.labels))
+                                      for e in entries}, expected)
 
     def test_unknown_directive_fails_before_writing(self):
         self.src.write_text("#EXTM3U\n#EXTINF:-1,Station\n#KODIPROP:unsupported=secret\nhttps://a.invalid/s\n")
