@@ -4,6 +4,8 @@ Build a Kodi-compatible M3U playlist from authorized public streams. The manager
 uses Python 3.10 or newer and the standard library. Scheduled publishing runs on
 GitHub Actions without a home server, subscription, paid API, or API key.
 
+For a local trial with two live radio stations, see the [opt-in radio pilot](examples/radio-pilot/README.md).
+
 ## Configure sources
 
 Edit `sources.json`. List public M3U playlists authorized by the channel
