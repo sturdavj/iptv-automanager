@@ -142,12 +142,52 @@ python -m offline_organizer first.m3u second.m3u
 python -m offline_organizer first.m3u second.m3u --output organized.m3u
 ```
 
-The offline preview assigns each entry one primary group for simpler browsing.
-The standard refresh continues to support multiple categories. Semicolons and pipes separate source
-categories. For combined or merged labels the first applicable group in this
-order wins: News & weather (including business), Sports, Kids & family, Faith,
-Government, Music, Movies & series, Learning & documentaries, Entertainment,
-Lifestyle & culture, General. Unrecognized labels go to Needs review.
+The output puts television entries first and keeps radio entries separately
+marked. Add `--tv-only` to omit entries explicitly marked as radio. It does not
+infer TV or radio from a group label.
+
+For stronger identification, supply an operator-curated local publisher catalog:
+
+```sh
+python -m offline_organizer first.m3u second.m3u --metadata publishers.json --tv-only --output organized.m3u
+```
+
+`publishers.json` contains a JSON array of records. This example uses fictional
+identities and reserved domains:
+
+```json
+[
+  {
+    "tvg_id": "MetroSports.example",
+    "names": ["Metro Sports 6", "Metro Sports Six"],
+    "categories": ["Sports", "Documentary"],
+    "source": "https://broadcaster.example/metro-sports"
+  }
+]
+```
+
+Each record needs a nonempty exact `tvg_id` and/or one or more normalized
+`names`, at least one recognized category, and an HTTP(S) publisher evidence
+URL. Use only identities, aliases and categories supported by the broadcaster.
+The organizer does not fetch or authenticate the evidence or supply a
+prepopulated catalog. It looks for an exact ID first and then normalized
+display-name or `tvg-name` aliases that do not conflict with the available ID.
+Case, punctuation, accents and a recognized trailing resolution/availability
+annotation are ignored for name matching, but a time-shift marker is retained.
+Ambiguous catalog matches are counted without using them to classify a channel.
+When there is no unique publisher match, explicit terms in the channel names,
+such as News, Golf or Kids, provide independent classification.
+
+Recognized source memberships are preserved alongside publisher categories or
+name-based guesses. Both semicolon and pipe delimiters in source group labels
+are supported. Memberships are written as a semicolon-delimited Kodi
+`group-title`; counts across groups may exceed the number of retained entries.
+The supported category labels are News & weather (including business), Sports,
+Kids & family, Faith, Government, Music, Movies & series, Learning &
+documentaries, Entertainment, Lifestyle & culture and General. An entry without
+any recognized category goes to Needs review. Name rules are conservative
+heuristics, not evidence of broadcaster identity or streaming authorization.
+No source list or daily workflow is changed by this offline mode.
 
 Merging requires identical URL text (including request options), duration,
 playback settings and ordered directives. Names must match exactly after
@@ -167,3 +207,9 @@ entries stop the run before the output is replaced. Playlist-wide guide links
 and the Nexonic source label are omitted and counted in the report. Configure
 any authorized guide separately in Kodi. An organized file can contain private
 addresses and request headers. Keep it local.
+
+The optional [small publisher metadata example](examples/publisher-metadata.json)
+classifies a few TV brands. Its links document their identities and genres,
+not permission to add any stream to a public playlist. It is a starting catalog,
+not exhaustive coverage. See [Android use](docs/android-use.md) for a free
+phone-only route and how it differs from scheduled public publishing.
