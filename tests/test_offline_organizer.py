@@ -37,7 +37,7 @@ class OfflineTests(unittest.TestCase):
         tv = item("City (720p)", common + ' group-title="General;News"')
         radio = item("Station", 'radio="true" group-title="Music"')
         self.src.write_text(
-            "#EXTM3U\n" + tv + item(attrs=common + ' group-title="General"') + radio
+            "#EXTM3U\n" + tv + item(name="City (720p)", attrs=common + ' group-title="General"') + radio
             + item(attrs=common.replace("East", "West")) + item(attrs=common, endpoint=url + "2")
             + item(attrs=common, directives=(option,)) + item(attrs=common.replace("false", "true"))
             + item(name="City (1080p)", attrs=common)
