@@ -129,3 +129,38 @@ python -m unittest discover -s tests -v
 
 The suite uses a local HTTP server and a temporary Git repository. The
 publication test requires Git and Bash.
+
+## Organize local playlists offline
+
+Use this separate command on authorized local UTF-8 extended M3U files. With
+just the input paths it prints a JSON summary of group and duplicate counts.
+Add an output path to write a private playlist. Both forms read local files
+only. Neither contacts feed, guide or logo servers.
+
+```sh
+python -m offline_organizer first.m3u second.m3u
+python -m offline_organizer first.m3u second.m3u --output organized.m3u
+```
+
+Each entry gets one primary group. Semicolons and pipes separate source
+categories. For combined or merged labels the first applicable group in this
+order wins: News & weather (including business), Sports, Kids & family, Faith,
+Government, Music, Movies & series, Learning & documentaries, Entertainment,
+Lifestyle & culture, General. Unrecognized labels go to Needs review.
+
+Merging requires identical URL text (including request options), duration,
+playback settings and ordered directives. Names must match exactly after
+allowing a trailing resolution or availability annotation to fill a missing
+annotation. Conflicting annotations keep both entries. Nonempty descriptive
+attributes such as ID, language, region and logo must agree. A unique compatible
+match can fill missing descriptive fields and pool group labels. Ambiguous
+matches, alternate URLs and conflicting settings stay separate.
+
+The offline reader accepts absolute HTTP(S) feed URLs, quoted channel attributes,
+VLC user-agent/referrer directives and selected Kodi inputstream properties.
+It preserves supported per-channel playback settings. Unsupported attributes,
+directives (including EXTGRP and DRM properties), relative URLs and malformed
+entries stop the run before the output is replaced. Playlist-wide guide links
+and the Nexonic source label are omitted and counted in the report. Configure
+any authorized guide separately in Kodi. An organized file can contain private
+addresses and request headers. Keep it local.
