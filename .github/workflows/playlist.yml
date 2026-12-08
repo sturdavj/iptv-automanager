@@ -1,0 +1,60 @@
+name: IPTV playlist
+
+on:
+  pull_request:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    needs: tests
+    runs-on: ubuntu-latest
+    concurrency:
+      group: playlist-output
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Restore validation state
+        run: |
+          ref=refs/heads/playlist-output
+          previous=$(git ls-remote origin "$ref")
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags origin "$ref"
+            if git cat-file -e FETCH_HEAD:validation-state.json; then
+              git show FETCH_HEAD:validation-state.json > validation-state.json
+            fi
+          fi
+      - name: Build playlist
+        id: refresh
+        run: python -m iptv_manager --config sources.json --output playlist.m3u --report report.json --state validation-state.json
+      - name: Publish refresh results
+        if: ${{ !cancelled() && (steps.refresh.outcome == 'success' || steps.refresh.outcome == 'failure') }}
+        run: bash scripts/publish-playlist.sh playlist.m3u report.json validation-state.json
+      - name: Upload refresh report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh-report
+          path: report.json
+          if-no-files-found: ignore

@@ -1,2 +1,129 @@
 # iptv-automanager
-Automatic IPTV categorization, duplicate removal and playlist management.
+
+Build a Kodi-compatible M3U playlist from authorized public streams. The manager
+uses Python 3.10 or newer and the standard library. Scheduled publishing runs on
+GitHub Actions without a home server, subscription, paid API, or API key.
+
+## Configure sources
+
+Edit `sources.json`. List public M3U playlists authorized by the channel
+publishers or local playlist paths relative to the config file. List the exact
+hostnames of remote playlists, streams, optional guides, and their redirects
+under `approved_hosts`. Use only authorized public URLs without credentials.
+The hostname allowlist controls requests, and authorization comes from the
+channel publisher.
+
+The shipped configuration contains no sources. An unconfigured run generates a
+report and leaves the playlist and output branch untouched. Here is an example
+using reserved placeholder domains:
+
+```json
+{
+  "approved_hosts": ["publisher.example", "cdn.publisher.example"],
+  "sources": ["https://publisher.example/channels.m3u", "local-channels.m3u"],
+  "xmltv": "https://publisher.example/guide.xml.gz",
+  "channel_metadata": "publisher-categories.json",
+  "category_overrides": {
+    "Metro News HD": ["Local", "News"],
+    "id:metro.sports": ["Local", "Sports"]
+  }
+}
+```
+
+Set `channel_metadata` to a local JSON catalog or an approved public URL.
+Build the catalog from verified publisher channel descriptions or classifications.
+Its keys are exact `id:` identifiers or normalized channel names, and values are
+lists of categories. For example:
+
+```json
+{
+  "id:metro.sports": ["Sports"],
+  "Metro Civic": ["Local", "Public Affairs"]
+}
+```
+
+Category overrides take precedence, followed by the verified catalog, structured
+M3U genre and category tags, and the source group. Name-based inference is used
+only when metadata supplies no category. Channels with no match are assigned
+to `Other`. Within each mapping, an exact `id:` key takes precedence over a
+normalized name.
+
+When `xmltv` is set, the manager reads an XMLTV or gzip-compressed XMLTV file
+from that URL or local path. Existing EPG identifiers are preserved. Channels
+without an identifier are matched by normalized XMLTV display names, with a
+fallback that ignores common resolution suffixes. Region names and time-shift
+markers remain part of the match. Ambiguous matches are left unassigned.
+
+## Generate and inspect a playlist
+
+```sh
+python -m iptv_manager --config sources.json --output playlist.m3u --report report.json --state validation-state.json
+```
+
+The manager resolves relative stream URLs in remote playlists. It merges
+equivalent endpoints while preserving query strings, distinct URLs, and
+entries with conflicting EPG or regional metadata. Duplicate entries can fill
+missing metadata on the retained entry. The output preserves `tvg-id`,
+`tvg-name`, and `tvg-logo` and writes multiple groups as a semicolon-separated
+`group-title` for Kodi PVR IPTV Simple Client.
+
+Validation makes a bounded HTTP probe. The report counts these results:
+
+| Result | Meaning |
+| --- | --- |
+| Available | The endpoint returned a detectable HLS manifest or audio/video response. |
+| Temporary | A network error, rate limit, server error, or unexpected response left availability uncertain. |
+| Broken | The endpoint returned HTTP 404 or 410 during the probe. |
+| Rejected | The URL or redirect failed the approved-host policy. |
+
+The probe checks manifest availability without fetching HLS segments. A previously
+validated feed stays in the playlist through its first two consecutive temporary
+failures. Broken and rejected feeds are excluded immediately. After three
+consecutive failed probes, a feed is quarantined. Each refresh still probes
+quarantined feeds, and a successful probe resets the streak and restores the
+feed. Alternative endpoints and feeds with distinct regional metadata have
+independent validation streaks.
+
+An input error, an empty configured source, no eligible channels, or a
+widespread outage preserves the last successful playlist. An outage is
+widespread when at least two distinct endpoints return temporary or broken
+results and those results account for at least half of the probed endpoints.
+Completed probes still update validation streaks. The state file stores
+hashed feed identifiers, failure streaks, and the most recent status.
+
+The JSON report shows the refresh outcome, imported and unique channel counts,
+duplicates removed, eligible channel and category counts, validation statuses
+and reasons, EPG matching totals, and counts of carried-forward, quarantined,
+and restored feeds. A channel in multiple groups contributes
+to each category count. If a refresh fails after validation, the counts
+describe that attempt.
+
+## Daily publishing
+
+After merge, GitHub Actions runs daily at 08:17 UTC. You can also choose
+**Actions → IPTV playlist → Run workflow** from the default branch. The first
+successful refresh with authorized sources creates the `playlist-output`
+branch and activates these URLs:
+
+- [Kodi playlist](https://raw.githubusercontent.com/sturdavj/iptv-automanager/playlist-output/playlist.m3u)
+- [Latest published report](https://raw.githubusercontent.com/sturdavj/iptv-automanager/playlist-output/report.json)
+
+Each successful refresh publishes the playlist, report, and validation state in
+one branch commit. A failed refresh can update validation state on the branch
+while preserving the published playlist and report. The workflow also uploads
+a report artifact for each refresh that produced a report, including failed
+attempts. GitHub must allow Actions to write the
+`playlist-output` branch.
+
+In Kodi, enable **PVR IPTV Simple Client**, set its M3U playlist location to the
+remote URL above or to a locally generated file, and configure the XMLTV guide
+used for matching in its EPG settings.
+
+## Tests
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+The suite uses a local HTTP server and a temporary Git repository. The
+publication test requires Git and Bash.
