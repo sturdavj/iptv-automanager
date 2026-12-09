@@ -7,10 +7,11 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from iptv_manager import (
-    build_playlist, categorize, category_overrides, deduplicate, match_epg,
-    parse_m3u, validate_stream, xmltv_index,
+    NUMBERING_STATE_KEY, Validation, build_playlist, categorize, category_overrides,
+    deduplicate, match_epg, parse_m3u, refresh, validate_stream, xmltv_index,
 )
 
 
@@ -93,6 +94,46 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(counts, {"existing": 1, "matched": 1, "ambiguous": 1, "unmatched": 1})
         self.assertEqual([channel.attrs.get("tvg-id") for channel in channels],
                          ["west", None, None, "provided"])
+
+
+class ChannelNumberTests(unittest.TestCase):
+    def test_stable_numbers_survive_reorder_failure_disappearance_and_restore(self):
+        with TemporaryDirectory() as directory:
+            config_dir = Path(directory)
+            source = config_dir / "lineup.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": [source.name],
+                      "stable_channel_numbers": True}
+            history = {}
+
+            def run(entries, failed=False):
+                source.write_text("#EXTM3U\n" + "".join(
+                    f'#EXTINF:-1 tvg-id="{entry}",{entry}\nhttps://example.invalid/{entry}\n'
+                    for entry in entries
+                ))
+                report = {"outcome": "failed"}
+                probe = Validation("broken", "http_404") if failed else Validation("available", "test")
+                with patch("iptv_manager.validate_stream", return_value=probe):
+                    result = refresh(config, config_dir, report, history)
+                return (None if result is None else
+                        {entry.name: entry.attrs.get("tvg-chno") for entry in parse_m3u(result)})
+
+            self.assertEqual(run(["A", "B"]), {"A": "1", "B": "2"})
+            ledger = history[NUMBERING_STATE_KEY].copy()
+            self.assertEqual(run(["B", "A"]), {"B": "2", "A": "1"})
+            self.assertIsNone(run(["A", "B", "C"], failed=True))
+            self.assertEqual(history[NUMBERING_STATE_KEY], ledger)
+            self.assertEqual(run(["B", "C"]), {"B": "2", "C": "3"})
+            self.assertEqual(run(["C", "A", "B"]), {"C": "3", "A": "1", "B": "2"})
+            config["stable_channel_numbers"] = False
+            self.assertEqual(run(["C", "A"]), {"C": None, "A": None})
+            config["stable_channel_numbers"] = True
+            self.assertEqual(run(["B", "D"]), {"B": "2", "D": "4"})
+
+    def test_duplicate_numbers_in_ledger_are_rejected(self):
+        from iptv_manager import number_channels
+
+        with self.assertRaises(ValueError):
+            number_channels([], {}, {"a" * 64: 1, "b" * 64: 1})
 
 
 class StreamHandler(BaseHTTPRequestHandler):

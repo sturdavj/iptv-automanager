@@ -37,6 +37,8 @@ MAX_XMLTV_BYTES = 64 * 1024 * 1024
 GROUP_SEPARATOR = re.compile(r"[;|]")
 FEED_METADATA = ("tvg-id", "tvg-country", "tvg-region", "tvg-language", "tvg-shift")
 QUARANTINE_AFTER = 3
+NUMBERING_STATE_KEY = "__channel_numbers_v1__"
+MAX_CHANNEL_NUMBER = 2 ** 31 - 1
 VALIDATION_STATUSES = ("available", "temporary", "broken", "rejected")
 
 
@@ -266,11 +268,14 @@ def validate_stream(url: str, approved_hosts: set[str]) -> Validation:
 
 
 def build_playlist(channels: list[Channel], overrides: dict | None = None,
-                   metadata: dict | None = None) -> str:
+                   metadata: dict | None = None, *,
+                   channel_numbers: dict[int, int] | None = None) -> str:
     lines = ["#EXTM3U"]
     for channel in channels:
         attrs = {key: channel.attrs[key] for key in ("tvg-id", "tvg-name", "tvg-logo", "radio")
                  if channel.attrs.get(key)}
+        if channel_numbers is not None:
+            attrs["tvg-chno"] = str(channel_numbers[id(channel)])
         attrs["group-title"] = ";".join(categorize(channel, overrides, metadata))
         attributes = " ".join(f'{key}="{value.replace(chr(34), chr(39))}"'
                             for key, value in attrs.items())
@@ -380,6 +385,28 @@ def update_history(channels: list[Channel], keys: list[str], results: dict,
     return playable
 
 
+def number_channels(channels: list[Channel], keys: dict[int, str],
+                    numbers: dict[str, int]) -> dict[int, int]:
+    """Reserve numbers across refreshes, even while a feed is absent."""
+    if (not isinstance(numbers, dict)
+            or any(not re.fullmatch(r"[0-9a-f]{64}", key)
+                   or type(value) is not int or not 1 <= value <= MAX_CHANNEL_NUMBER
+                   for key, value in numbers.items())
+            or len(set(numbers.values())) != len(numbers)):
+        raise ValueError("Invalid channel number ledger")
+    next_number = max(numbers.values(), default=0) + 1
+    by_entry = {}
+    for channel in channels:
+        key = keys[id(channel)]
+        if key not in numbers:
+            if next_number > MAX_CHANNEL_NUMBER:
+                raise ValueError("Channel number ledger exhausted")
+            numbers[key] = next_number
+            next_number += 1
+        by_entry[id(channel)] = numbers[key]
+    return by_entry
+
+
 def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str | None:
     hosts = {host.lower() for host in config["approved_hosts"]}
     if not config["sources"]:
@@ -406,7 +433,14 @@ def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str 
     reasons = Counter(results[channel.url].reason for channel in channels)
     report["validation"] = {status: statuses[status] for status in VALIDATION_STATUSES}
     report["validation_reasons"] = dict(sorted(reasons.items()))
+    numbering_enabled = config.get("stable_channel_numbers", False)
+    if type(numbering_enabled) is not bool:
+        raise ValueError("stable_channel_numbers must be boolean")
+    has_numbering_ledger = NUMBERING_STATE_KEY in history
+    numbers = history.get(NUMBERING_STATE_KEY, {})
     playable = update_history(channels, keys, results, history, report)
+    if has_numbering_ledger:
+        history[NUMBERING_STATE_KEY] = numbers
     counts = Counter(label for channel in playable for label in categorize(channel, overrides, metadata))
     report["eligible_channels"] = len(playable)
     report["category_counts"] = dict(sorted(counts.items()))
@@ -416,7 +450,12 @@ def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str 
     elif not playable:
         report["failure"] = "no_available_channels"
     else:
-        playlist = build_playlist(playable, overrides, metadata)
+        channel_numbers = None
+        if numbering_enabled:
+            keys_by_entry = {id(channel): key for channel, key in zip(channels, keys)}
+            channel_numbers = number_channels(playable, keys_by_entry, numbers)
+            history[NUMBERING_STATE_KEY] = numbers
+        playlist = build_playlist(playable, overrides, metadata, channel_numbers=channel_numbers)
         report["outcome"] = "updated"
         return playlist
     return None

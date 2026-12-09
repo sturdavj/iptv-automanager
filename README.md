@@ -213,3 +213,27 @@ classifies a few TV brands. Its links document their identities and genres,
 not permission to add any stream to a public playlist. It is a starting catalog,
 not exhaustive coverage. See [Android use](docs/android-use.md) for a free
 phone-only route and how it differs from scheduled public publishing.
+
+### Optional stable channel numbers
+
+Set `"stable_channel_numbers": true` in the refresh configuration to emit
+Kodi's `tvg-chno` tag. The default is off, so existing playlists don't change.
+On the first successful refresh with this enabled, eligible feeds get numbers
+in source order, starting at 1. Unchanged feed identities retain their
+numbers if source order changes, or if they disappear and later return. New
+feeds get the next never-used number. This uses the same hashed URL and source
+identity as validation history; a changed stream URL or source identity may
+get a new number. It does not attempt to preserve device-local numbering or
+existing provider channel numbers.
+
+Keep the same `--state` file between runs. The ledger stores only feed
+hashes and allocated numbers, not names or stream addresses. Numbers are
+deliberately not recycled; resetting the state resets numbering. Turning
+the feature off preserves any existing ledger but stops emitting the tag.
+A guarded failed refresh does not allocate numbers or overwrite the last
+good playlist.
+
+Kodi must be configured to use backend channel numbers and not to number
+only by channel order. See the [IPTV Simple settings](https://github.com/kodi-pvr/pvr.iptvsimple#configuring-the-addon).
+The organizer's output can be tested without changing an existing device
+configuration.
