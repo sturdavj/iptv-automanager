@@ -7,10 +7,12 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from iptv_manager import (
-    Channel, Validation, build_playlist, categorize, category_overrides, deduplicate, match_epg,
-    parse_m3u, update_history, validate_stream, xmltv_index,
+    NUMBERING_STATE_KEY, Channel, Validation, build_playlist, categorize,
+    category_overrides, deduplicate, match_epg, parse_m3u, refresh,
+    update_history, validate_stream, xmltv_index,
 )
 
 
@@ -141,6 +143,161 @@ class HistoryUpgradeTests(unittest.TestCase):
         self.assertEqual(update_history([entry], ["feed"], results, history, report), [])
         self.assertFalse(history["feed"]["seen_available"])
         self.assertEqual(report["carried_forward"], 0)
+
+
+class ChannelNumberTests(unittest.TestCase):
+    def test_stable_numbers_survive_reorder_failure_disappearance_and_restore(self):
+        with TemporaryDirectory() as directory:
+            config_dir = Path(directory)
+            source = config_dir / "lineup.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": [source.name],
+                      "stable_channel_numbers": True}
+            history = {}
+
+            def run(entries, failed=False):
+                source.write_text("#EXTM3U\n" + "".join(
+                    f'#EXTINF:-1 tvg-id="{entry}",{entry}\nhttps://example.invalid/{entry}\n'
+                    for entry in entries
+                ))
+                report = {"outcome": "failed"}
+                probe = Validation("broken", "http_404") if failed else Validation("available", "test")
+                with patch("iptv_manager.validate_stream", return_value=probe):
+                    result = refresh(config, config_dir, report, history)
+                return (None if result is None else
+                        {entry.name: entry.attrs.get("tvg-chno") for entry in parse_m3u(result)})
+
+            self.assertEqual(run(["A", "B"]), {"A": "1", "B": "2"})
+            ledger = history[NUMBERING_STATE_KEY].copy()
+            self.assertEqual(run(["B", "A"]), {"B": "2", "A": "1"})
+            self.assertIsNone(run(["A", "B", "C"], failed=True))
+            self.assertEqual(history[NUMBERING_STATE_KEY], ledger)
+            self.assertEqual(run(["B", "C"]), {"B": "2", "C": "3"})
+            self.assertEqual(run(["C", "A", "B"]), {"C": "3", "A": "1", "B": "2"})
+            config["stable_channel_numbers"] = False
+            self.assertEqual(run(["C", "A"]), {"C": None, "A": None})
+            config["stable_channel_numbers"] = True
+            self.assertEqual(run(["B", "D"]), {"B": "2", "D": "4"})
+
+    def test_numbered_lineup_deduplicates_and_categorizes_distinct_alternates(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            lineup = root / "lineup.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": [lineup.name],
+                      "stable_channel_numbers": True}
+            primary = "https://example.invalid/city?feed=main"
+            backup = "https://example.invalid/city?feed=backup"
+
+            def run(urls, history):
+                lineup.write_text("#EXTM3U\n" + "".join(
+                    f'#EXTINF:-1 tvg-id="city",City News Sports\n{url}\n' for url in urls
+                ))
+                report = {"outcome": "failed"}
+                with patch("iptv_manager.validate_stream",
+                           return_value=Validation("available", "fixture")) as probe:
+                    output = refresh(config, root, report, history)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(report["duplicates_removed"], 1)
+                self.assertEqual(report["category_counts"], {"News": 2, "Sports": 2})
+                entries = parse_m3u(output)
+                self.assertEqual(len(entries), 2)
+                self.assertTrue(all(c.attrs["tvg-id"] == "city" for c in entries))
+                self.assertTrue(all(c.attrs["group-title"] == "News;Sports" for c in entries))
+                return {c.url: c.attrs["tvg-chno"] for c in entries}
+
+            history = {}
+            self.assertEqual(run([primary, primary, backup], history), {primary: "1", backup: "2"})
+            restored = json.loads(json.dumps(history))
+            self.assertEqual(run([backup, primary, backup], restored), {primary: "1", backup: "2"})
+
+    def test_trusted_stable_ids_adopt_numbers_then_survive_rotation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            lineup = root / "lineup.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": [lineup.name],
+                      "stable_channel_numbers": True}
+            history = {}
+
+            def run(rows, *, failed_url=None):
+                lineup.write_text("#EXTM3U\n" + "".join(
+                    '#EXTINF:-1 tvg-id="same"' + (f' x-stable-feed-id="{stable}"' if stable else "")
+                    + f',Station\nhttps://example.invalid/{url}\n' for stable, url in rows
+                ))
+                report = {"outcome": "failed"}
+
+                def probe(url, _hosts):
+                    status = "temporary" if failed_url and url.endswith(failed_url) else "available"
+                    return Validation(status, "fixture")
+
+                with patch("iptv_manager.validate_stream", side_effect=probe):
+                    output = refresh(config, root, report, history)
+                return {c.url.rsplit("/", 1)[1]: c.attrs["tvg-chno"] for c in parse_m3u(output)}
+
+            original = [("main", "main?t=old"), ("backup", "backup?t=old")]
+            self.assertEqual(run(original), {"main?t=old": "1", "backup?t=old": "2"})
+            legacy_keys = set(history[NUMBERING_STATE_KEY])
+            self.assertEqual(run([("", "main?t=old"), ("", "backup?t=old")]),
+                             {"main?t=old": "1", "backup?t=old": "2"})
+            config["stable_feed_id_sources"] = [lineup.name]
+            self.assertEqual(run(original), {"main?t=old": "1", "backup?t=old": "2"})
+            self.assertFalse(legacy_keys & set(history[NUMBERING_STATE_KEY]))
+            self.assertEqual(len(history[NUMBERING_STATE_KEY]), 2)
+            rotated = [("backup", "backup?t=new"), ("main", "main?t=new")]
+            self.assertEqual(run(rotated, failed_url="main?t=new"), {"backup?t=new": "2"})
+            self.assertEqual(run(rotated), {"backup?t=new": "2", "main?t=new": "1"})
+            self.assertFalse(legacy_keys & {key for key in history if key != NUMBERING_STATE_KEY})
+            self.assertNotIn("t=new", json.dumps(history))
+
+    def test_stable_feed_identity_ambiguity_fails_before_probes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            lineup = root / "lineup.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": [lineup.name],
+                      "stable_channel_numbers": True, "stable_feed_id_sources": [lineup.name]}
+            for second_id, second_url in (("stable", "backup"), ("other", "main"),
+                                          ("invalid token", "backup")):
+                with self.subTest(second_id=second_id, second_url=second_url):
+                    lineup.write_text('#EXTM3U\n#EXTINF:-1 x-stable-feed-id="stable",Station\n'
+                                      'https://example.invalid/main\n'
+                                      f'#EXTINF:-1 x-stable-feed-id="{second_id}",Station\n'
+                                      f'https://example.invalid/{second_url}\n')
+                    with patch("iptv_manager.validate_stream") as probe, self.assertRaises(ValueError):
+                        refresh(config, root, {}, {})
+                    probe.assert_not_called()
+
+    def test_only_explicit_local_sources_can_claim_stable_ids(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            remote = "https://example.invalid/external.m3u"
+            config = {"approved_hosts": ["example.invalid"], "sources": ["operator.m3u", remote],
+                      "stable_channel_numbers": True, "stable_feed_id_sources": ["operator.m3u"]}
+
+            def source(name, *_args):
+                feed = "main" if name == "operator.m3u" else "untrusted"
+                return (f'#EXTM3U\n#EXTINF:-1 x-stable-feed-id="main",Station\n'
+                        f'https://example.invalid/{feed}\n'.encode(), "")
+
+            with patch("iptv_manager.read_source", side_effect=source) as read, \
+                 patch("iptv_manager.validate_stream", return_value=Validation("available", "fixture")):
+                output = refresh(config, root, {"outcome": "failed"}, {})
+                self.assertEqual([c.attrs["tvg-chno"] for c in parse_m3u(output)], ["1", "2"])
+                self.assertNotIn("x-stable-feed-id", output)
+                self.assertEqual(read.call_count, 2)
+                config["stable_feed_id_sources"].append(remote)
+                with self.assertRaises(ValueError):
+                    refresh(config, root, {}, {})
+                self.assertEqual(read.call_count, 2)
+
+    def test_invalid_or_ambiguous_number_ledgers_are_rejected(self):
+        from iptv_manager import number_channels
+
+        with self.assertRaises(ValueError):
+            number_channels([], {}, {"a" * 64: 1, "b" * 64: 1})
+        channel = Channel("Station", "https://example.invalid/main")
+        ledger = {"a" * 64: 1, "b" * 64: 2}
+        with self.assertRaises(ValueError):
+            number_channels([channel], {id(channel): "a" * 64}, ledger,
+                            legacy_keys={id(channel): "b" * 64})
+        self.assertEqual(ledger, {"a" * 64: 1, "b" * 64: 2})
 
 
 class StreamHandler(BaseHTTPRequestHandler):

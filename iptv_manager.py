@@ -39,6 +39,9 @@ GROUP_SEPARATOR = re.compile(r"[;|]")
 FEED_METADATA = ("tvg-id", "tvg-country", "tvg-region", "tvg-language", "tvg-shift")
 QUARANTINE_AFTER = 3
 CONFIRMED_FAILURE_POLICY = 2
+NUMBERING_STATE_KEY = "__channel_numbers_v1__"
+STABLE_FEED_ATTR = "x-stable-feed-id"
+MAX_CHANNEL_NUMBER = 2 ** 31 - 1
 VALIDATION_STATUSES = ("available", "temporary", "broken", "rejected")
 
 
@@ -430,11 +433,14 @@ def validate_stream(url: str, approved_hosts: set[str]) -> Validation:
 
 
 def build_playlist(channels: list[Channel], overrides: dict | None = None,
-                   metadata: dict | None = None) -> str:
+                   metadata: dict | None = None, *,
+                   channel_numbers: dict[int, int] | None = None) -> str:
     lines = ["#EXTM3U"]
     for channel in channels:
         attrs = {key: channel.attrs[key] for key in ("tvg-id", "tvg-name", "tvg-logo", "radio")
                  if channel.attrs.get(key)}
+        if channel_numbers is not None:
+            attrs["tvg-chno"] = str(channel_numbers[id(channel)])
         attrs["group-title"] = ";".join(categorize(channel, overrides, metadata))
         attributes = " ".join(f'{key}="{value.replace(chr(34), chr(39))}"'
                             for key, value in attrs.items())
@@ -456,7 +462,8 @@ def read_source(source: str, config_dir: Path, hosts: set[str], limit: int):
     return data, base_url
 
 
-def load_sources(config: dict, config_dir: Path, hosts: set[str]) -> list[Channel]:
+def load_sources(config: dict, config_dir: Path, hosts: set[str], *,
+                 stable_id_sources: set[str] | None = None) -> list[Channel]:
     channels = []
     for source in config["sources"]:
         data, base_url = read_source(source, config_dir, hosts, MAX_PLAYLIST_BYTES)
@@ -466,6 +473,9 @@ def load_sources(config: dict, config_dir: Path, hosts: set[str]) -> list[Channe
         entries = parse_m3u(playlist_text, base_url)
         if not entries:
             raise ValueError("Source contains no channel entries")
+        if source not in (stable_id_sources or ()):
+            for entry in entries:
+                entry.attrs.pop(STABLE_FEED_ATTR, None)
         channels.extend(entries)
     return channels
 
@@ -550,6 +560,67 @@ def update_history(channels: list[Channel], keys: list[str], results: dict,
     return playable
 
 
+def numbering_keys(imported: list[Channel], channels: list[Channel],
+                   keys: list[str]) -> dict[int, str]:
+    """Use an explicit trusted identity only for number reservations."""
+    by_endpoint = {}
+    for channel in imported:
+        stable_id = channel.attrs.get(STABLE_FEED_ATTR)
+        if not stable_id:
+            continue
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", stable_id):
+            raise ValueError("Invalid stable feed ID")
+        endpoint = endpoint_key(channel.url)
+        if by_endpoint.setdefault(endpoint, stable_id) != stable_id:
+            raise ValueError("Ambiguous stable feed IDs at the same endpoint")
+
+    result = {}
+    seen = set()
+    for channel, legacy_key in zip(channels, keys, strict=True):
+        stable_id = channel.attrs.get(STABLE_FEED_ATTR)
+        # Namespace stable IDs separately from the legacy endpoint hash input.
+        key = sha256(("stable-channel-number:v1:" + stable_id).encode()).hexdigest() if stable_id else legacy_key
+        if key in seen:
+            raise ValueError("A stable feed ID must identify only one retained channel")
+        seen.add(key)
+        result[id(channel)] = key
+    return result
+
+
+def number_channels(channels: list[Channel], keys: dict[int, str],
+                    numbers: dict[str, int], *, legacy_keys: dict[int, str] | None = None) -> dict[int, int]:
+    """Reserve numbers across refreshes, even while a feed is absent."""
+    if (not isinstance(numbers, dict)
+            or any(not re.fullmatch(r"[0-9a-f]{64}", key)
+                   or type(value) is not int or not 1 <= value <= MAX_CHANNEL_NUMBER
+                   for key, value in numbers.items())
+            or len(set(numbers.values())) != len(numbers)):
+        raise ValueError("Invalid channel number ledger")
+    pending = numbers.copy()
+    next_number = max(pending.values(), default=0) + 1
+    if legacy_keys:
+        # Validate and migrate all eligible identities before allocating new ones.
+        for channel in channels:
+            entry = id(channel)
+            key, legacy = keys[entry], legacy_keys[entry]
+            if key != legacy and legacy in pending:
+                if key in pending:
+                    raise ValueError("Stable and previous endpoint numbers conflict")
+                pending[key] = pending.pop(legacy)
+    by_entry = {}
+    for channel in channels:
+        key = keys[id(channel)]
+        if key not in pending:
+            if next_number > MAX_CHANNEL_NUMBER:
+                raise ValueError("Channel number ledger exhausted")
+            pending[key] = next_number
+            next_number += 1
+        by_entry[id(channel)] = pending[key]
+    numbers.clear()
+    numbers.update(pending)
+    return by_entry
+
+
 def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str | None:
     hosts = {host.lower() for host in config["approved_hosts"]}
     if not config["sources"]:
@@ -560,9 +631,19 @@ def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str 
     if source := config.get("channel_metadata"):
         data, _ = read_source(source, config_dir, hosts, MAX_PLAYLIST_BYTES)
         metadata = category_mapping(json.loads(data))
-    imported = load_sources(config, config_dir, hosts)
+    numbering_enabled = config.get("stable_channel_numbers", False)
+    if type(numbering_enabled) is not bool:
+        raise ValueError("stable_channel_numbers must be boolean")
+    trusted_sources = config.get("stable_feed_id_sources", []) if numbering_enabled else []
+    if (not isinstance(trusted_sources, list)
+            or any(not isinstance(source, str) or "://" in source or source not in config["sources"]
+                   for source in trusted_sources)):
+        raise ValueError("Stable feed IDs require explicitly listed local playlist sources")
+    imported = load_sources(config, config_dir, hosts, stable_id_sources=set(trusted_sources))
     channels = deduplicate(imported)
     keys = [feed_key(channel) for channel in channels]
+    validation_keys = {id(channel): key for channel, key in zip(channels, keys)}
+    number_keys = numbering_keys(imported, channels, keys) if trusted_sources else validation_keys
     report.update(imported_channels=len(imported), unique_channels=len(channels),
                   duplicates_removed=len(imported) - len(channels))
     guide = config.get("xmltv")
@@ -581,7 +662,11 @@ def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str 
         "media_samples_usable": sum(result.sample_usable for result in probes.values()),
         "playback_startup": "not_verified",
     }
+    has_numbering_ledger = NUMBERING_STATE_KEY in history
+    numbers = history.get(NUMBERING_STATE_KEY, {})
     playable = update_history(channels, keys, results, history, report)
+    if has_numbering_ledger:
+        history[NUMBERING_STATE_KEY] = numbers
     counts = Counter(label for channel in playable for label in categorize(channel, overrides, metadata))
     report["eligible_channels"] = len(playable)
     report["category_counts"] = dict(sorted(counts.items()))
@@ -591,7 +676,11 @@ def refresh(config: dict, config_dir: Path, report: dict, history: dict) -> str 
     elif not playable:
         report["failure"] = "no_available_channels"
     else:
-        playlist = build_playlist(playable, overrides, metadata)
+        channel_numbers = None
+        if numbering_enabled:
+            channel_numbers = number_channels(playable, number_keys, numbers, legacy_keys=validation_keys)
+            history[NUMBERING_STATE_KEY] = numbers
+        playlist = build_playlist(playable, overrides, metadata, channel_numbers=channel_numbers)
         report["outcome"] = "updated"
         return playlist
     return None
