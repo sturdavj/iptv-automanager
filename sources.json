@@ -1,6 +1,6 @@
 {
-  "approved_hosts": [],
-  "sources": [],
+  "approved_hosts": ["streams.prd.commavservices.eu"],
+  "sources": ["channels/ebs.m3u"],
   "xmltv": null,
   "channel_metadata": null,
   "category_overrides": {}
