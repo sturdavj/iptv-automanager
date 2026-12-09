@@ -246,3 +246,19 @@ Kodi must be configured to use backend channel numbers and not to number
 only by channel order. See the [IPTV Simple settings](https://github.com/kodi-pvr/pvr.iptvsimple#configuring-the-addon).
 The organizer's output can be tested without changing an existing device
 configuration.
+
+For an operator-controlled source that rotates its authorized stream URLs, list its exact local path, e.g. `"stable_feed_id_sources": ["private-lineup.m3u"]`,
+and keep a distinct `x-stable-feed-id="local-main"` on the source M3U
+`#EXTINF` row. That path must also be in `sources`. The field is ignored unless
+managed numbering is on and the entry comes from the explicit local allowlist;
+remote and other unlisted playlists cannot claim these IDs. Only list local
+files you control, not mirrored copies of untrusted third-party content.
+IDs are lowercase ASCII slugs (letters, digits, period, underscore, hyphen;
+maximum 64 characters). Give each alternate feed its own ID even when they
+share a guide `tvg-id`. The same trusted ID retains its channel number across
+authorized URL rotations; adding it before rotation adopts the current
+endpoint's old number when unambiguous. Changing/removing the ID may change
+the number. Conflicting IDs or old reservations fail instead of silently
+choosing. Only hashed keys are persisted and the tag is not exported. This
+does not alter URL validation or quarantine: each rotated URL establishes
+its own evidence and may remain hidden until validated.
