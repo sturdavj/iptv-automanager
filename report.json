@@ -1,0 +1,29 @@
+{
+  "outcome": "updated",
+  "imported_channels": 2,
+  "unique_channels": 2,
+  "duplicates_removed": 0,
+  "epg": {
+    "existing": 2,
+    "matched": 0,
+    "ambiguous": 0,
+    "unmatched": 0
+  },
+  "validation": {
+    "available": 2,
+    "temporary": 0,
+    "broken": 0,
+    "rejected": 0
+  },
+  "validation_reasons": {
+    "media_response": 2
+  },
+  "carried_forward": 0,
+  "quarantined": 0,
+  "restored": 0,
+  "eligible_channels": 2,
+  "category_counts": {
+    "Government": 2,
+    "News": 2
+  }
+}

@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="EBS.eu" group-title="News;Government",EBS (© European Union)
+https://streams.prd.commavservices.eu/live/ebs/index.m3u8
+#EXTINF:-1 tvg-id="EBSPlus.eu" group-title="News;Government",EBS+ (© European Union)
+https://streams.prd.commavservices.eu/live/ebsplus/index.m3u8
