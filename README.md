@@ -129,3 +129,87 @@ python -m unittest discover -s tests -v
 
 The suite uses a local HTTP server and a temporary Git repository. The
 publication test requires Git and Bash.
+
+## Organize local playlists offline
+
+Use this separate command on authorized local UTF-8 extended M3U files. With
+just the input paths it prints a JSON summary of group and duplicate counts.
+Add an output path to write a private playlist. Both forms read local files
+only. Neither contacts feed, guide or logo servers.
+
+```sh
+python -m offline_organizer first.m3u second.m3u
+python -m offline_organizer first.m3u second.m3u --output organized.m3u
+```
+
+The output puts television entries first and keeps radio entries separately
+marked. Add `--tv-only` to omit entries explicitly marked as radio. It does not
+infer TV or radio from a group label.
+
+For stronger identification, supply an operator-curated local publisher catalog:
+
+```sh
+python -m offline_organizer first.m3u second.m3u --metadata publishers.json --tv-only --output organized.m3u
+```
+
+`publishers.json` contains a JSON array of records. This example uses fictional
+identities and reserved domains:
+
+```json
+[
+  {
+    "tvg_id": "MetroSports.example",
+    "names": ["Metro Sports 6", "Metro Sports Six"],
+    "categories": ["Sports", "Documentary"],
+    "source": "https://broadcaster.example/metro-sports"
+  }
+]
+```
+
+Each record needs a nonempty exact `tvg_id` and/or one or more normalized
+`names`, at least one recognized category, and an HTTP(S) publisher evidence
+URL. Use only identities, aliases and categories supported by the broadcaster.
+The organizer does not fetch or authenticate the evidence or supply a
+prepopulated catalog. It looks for an exact ID first and then normalized
+display-name or `tvg-name` aliases that do not conflict with the available ID.
+Case, punctuation, accents and a recognized trailing resolution/availability
+annotation are ignored for name matching, but a time-shift marker is retained.
+Ambiguous catalog matches are counted without using them to classify a channel.
+When there is no unique publisher match, explicit terms in the channel names,
+such as News, Golf or Kids, provide independent classification.
+
+Recognized source memberships are preserved alongside publisher categories or
+name-based guesses. Both semicolon and pipe delimiters in source group labels
+are supported. Memberships are written as a semicolon-delimited Kodi
+`group-title`; counts across groups may exceed the number of retained entries.
+The supported category labels are News & weather (including business), Sports,
+Kids & family, Faith, Government, Music, Movies & series, Learning &
+documentaries, Entertainment, Lifestyle & culture and General. An entry without
+any recognized category goes to Needs review. Name rules are conservative
+heuristics, not evidence of broadcaster identity or streaming authorization.
+No source list or daily workflow is changed by this offline mode.
+
+Merging requires identical URL text (including request options), duration,
+playback settings and ordered directives. Names must match exactly after
+allowing a trailing resolution or availability annotation to fill a missing
+annotation. Conflicting annotations keep both entries. Nonempty descriptive
+attributes such as ID, language, region and logo must agree. All inputs are examined before merging: when a field has competing
+nonempty values in otherwise matching records, entries missing that field form
+their own group of duplicates. The same rule applies to competing name
+annotations. Compatible records can fill blank fields and pool group labels.
+Alternate URLs and conflicting settings stay separate.
+
+The offline reader accepts absolute HTTP(S) feed URLs, quoted channel attributes,
+VLC user-agent/referrer directives and selected Kodi inputstream properties.
+It preserves supported per-channel playback settings. Unsupported attributes,
+directives (including EXTGRP and DRM properties), relative URLs and malformed
+entries stop the run before the output is replaced. Playlist-wide guide links
+and the Nexonic source label are omitted and counted in the report. Configure
+any authorized guide separately in Kodi. An organized file can contain private
+addresses and request headers. Keep it local.
+
+The optional [small publisher metadata example](examples/publisher-metadata.json)
+classifies a few TV brands. Its links document their identities and genres,
+not permission to add any stream to a public playlist. It is a starting catalog,
+not exhaustive coverage. See [Android use](docs/android-use.md) for a free
+phone-only route and how it differs from scheduled public publishing.

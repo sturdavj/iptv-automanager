@@ -1,0 +1,27 @@
+[
+  {
+    "names": ["PBS Kids"],
+    "categories": ["Kids & family", "Learning & documentaries"],
+    "source": "https://www.pbs.org/about/about-pbs/blogs/news/pbs-and-stations-launch-247-pbs-kids-channel-expanding-access-to-the-1-childrens-educational-media-brand-on-tv-and-digital-platforms/"
+  },
+  {
+    "names": ["3ABN Kids", "3ABN Kids Network"],
+    "categories": ["Kids & family", "Faith"],
+    "source": "https://3abnkids.tv/mission.html"
+  },
+  {
+    "names": ["CBS News 24/7"],
+    "categories": ["News & weather"],
+    "source": "https://www.cbsnews.com/live/"
+  },
+  {
+    "names": ["Scripps News"],
+    "categories": ["News & weather"],
+    "source": "https://www.scrippsnews.com/about-us"
+  },
+  {
+    "names": ["Bloomberg TV", "Bloomberg Television"],
+    "categories": ["News & weather"],
+    "source": "https://www.bloomberg.com/tv"
+  }
+]
