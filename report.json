@@ -16,7 +16,12 @@
     "rejected": 0
   },
   "validation_reasons": {
-    "media_response": 2
+    "hls_sample_usable": 2
+  },
+  "hls_evidence": {
+    "manifests_reachable": 2,
+    "media_samples_usable": 2,
+    "playback_startup": "not_verified"
   },
   "carried_forward": 0,
   "quarantined": 0,
