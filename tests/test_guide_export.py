@@ -6,9 +6,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from guide_export import build_guide
+from iptv_manager import Validation, parse_m3u, refresh
 
 PLAYLIST = """#EXTM3U
 #EXTINF:-1 tvg-id="included",Local
@@ -49,6 +51,36 @@ class GuideTests(unittest.TestCase):
         self.assertNotIn("https:", guide)
         for name in ("unwanted", "missing", "Old programme", "Ambiguous time zone"):
             self.assertNotIn(name, guide)
+
+    def test_organizer_alias_dedup_and_categories_flow_to_guide(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            main, duplicate = root / "main.m3u", root / "another.m3u"
+            main.write_text(
+                '#EXTM3U\n#EXTINF:-1 genre="News|Entertainment",Local HD\n'
+                'https://example.invalid/live.m3u8\n'
+                '#EXTINF:-1,Other\nhttps://example.invalid/other.m3u8\n'
+            )
+            duplicate.write_text(
+                '#EXTM3U\n#EXTINF:-1,Local HD\nhttps://example.invalid/live.m3u8\n'
+            )
+            (root / "source.xml.gz").write_bytes(gzip.compress(SOURCE))
+            config = {"approved_hosts": ["example.invalid"],
+                      "sources": [main.name, duplicate.name], "xmltv": "source.xml.gz"}
+            report = {"outcome": "failed"}
+            with patch("iptv_manager.validate_stream", return_value=Validation("available", "fixture")):
+                playlist = refresh(config, root, report, {})
+            self.assertEqual(report["outcome"], "updated")
+            self.assertEqual(report["duplicates_removed"], 1)
+            local, other = parse_m3u(playlist)
+            self.assertEqual(local.attrs["tvg-id"], "included")
+            self.assertEqual(local.attrs["group-title"], "News;Entertainment")
+            self.assertEqual(other.name, "Other")
+            guide, counts = build_guide(playlist, SOURCE, DATE)
+            self.assertEqual(counts["channels_with_programmes"], 1)
+            self.assertEqual(counts["channels_without_programmes"], 1)
+            self.assertEqual({row.get("channel") for row in ET.fromstring(guide).findall("programme")},
+                             {"included"})
 
     def test_failed_refresh_leaves_old_guide(self):
         with TemporaryDirectory() as directory:
