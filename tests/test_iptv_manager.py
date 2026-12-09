@@ -97,6 +97,9 @@ class PlaylistTests(unittest.TestCase):
 
 class StreamHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in self.server.removed:
+            self.send_error(410)
+            return
         if self.path in self.server.unavailable:
             self.send_error(503)
             return
@@ -119,7 +122,29 @@ class StreamHandler(BaseHTTPRequestHandler):
         if self.path == "/unexpected":
             self.server.outside_requested = True
         responses = {
-            "/hls": ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-VERSION:3\n"),
+            "/hls": ("application/vnd.apple.mpegurl",
+                     b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n"),
+            "/seg.ts": ("video/mp2t", (b"\x47" + bytes(187)) * 3),
+            "/master": ("application/vnd.apple.mpegurl",
+                        b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",'
+                        b'DEFAULT=YES,URI="a/media.m3u8"\n'
+                        b'#EXT-X-STREAM-INF:BANDWIDTH=240000,RESOLUTION=640x480,AUDIO="aud"\n'
+                        b'v/media.m3u8\n'),
+            "/v/media.m3u8": ("application/vnd.apple.mpegurl",
+                             b'#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="init.mp4"\n'
+                             b'#EXTINF:4,\nvideo.m4s\n'),
+            "/a/media.m3u8": ("application/vnd.apple.mpegurl",
+                             b'#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="init.mp4"\n'
+                             b'#EXTINF:4,\naudio.m4s\n'),
+            "/v/init.mp4": ("video/mp4", b"\0\0\0\x08ftyp"),
+            "/a/init.mp4": ("audio/mp4", b"\0\0\0\x08ftyp"),
+            "/v/video.m4s": ("video/mp4", b"\0\0\0\x08moof"),
+            "/a/audio.m4s": ("audio/mp4", b"\0\0\0\x08moof"),
+            "/invalid-segment": ("application/vnd.apple.mpegurl",
+                                 b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhtml\n"),
+            "/outside-segment": ("application/vnd.apple.mpegurl",
+                                 (f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n"
+                                  f"http://localhost:{self.server.server_port}/unexpected\n").encode()),
             "/range": ("video/mp2t", b"test"),
             "/media": ("video/mp2t", b"test"),
             "/html": ("text/html", b"<html>Error</html>"),
@@ -145,6 +170,7 @@ class ValidationTests(unittest.TestCase):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StreamHandler)
         cls.server.outside_requested = False
         cls.server.unavailable = set()
+        cls.server.removed = set()
         cls.worker = Thread(target=cls.server.serve_forever, daemon=True)
         cls.worker.start()
         cls.url = f"http://127.0.0.1:{cls.server.server_port}"
@@ -160,6 +186,30 @@ class ValidationTests(unittest.TestCase):
         for path in ("/hls", "/media", "/redirect", "/range"):
             with self.subTest(path=path):
                 self.assertEqual(validate_stream(self.url + path, self.hosts).status, "available")
+
+    def test_master_sample_requires_video_init_and_external_audio(self):
+        probe = lambda: validate_stream(self.url + "/master", self.hosts)
+        valid = probe()
+        self.assertEqual(valid.status, "available")
+        self.assertTrue(valid.manifest_reachable)
+        self.assertTrue(valid.sample_usable)
+        self.addCleanup(self.server.removed.clear)
+        for resource in ("/v/init.mp4", "/v/video.m4s", "/a/audio.m4s"):
+            with self.subTest(resource=resource):
+                self.server.removed.clear()
+                self.server.removed.add(resource)
+                result = probe()
+                self.assertEqual((result.status, result.reason), ("temporary", "hls_resource_http_410"))
+                self.assertTrue(result.manifest_reachable)
+                self.assertFalse(result.sample_usable)
+        spoof = validate_stream(self.url + "/invalid-segment", self.hosts)
+        self.assertEqual(spoof.reason, "unrecognized_hls_sample")
+        self.assertTrue(spoof.manifest_reachable)
+        self.assertFalse(spoof.sample_usable)
+        outside = validate_stream(self.url + "/outside-segment", self.hosts)
+        self.assertEqual((outside.status, outside.reason), ("temporary", "unapproved_hls_resource"))
+        self.assertTrue(outside.manifest_reachable)
+        self.assertFalse(self.server.outside_requested)
 
     def test_classifies_broken_temporary_and_disallowed_urls(self):
         expected = {
@@ -252,7 +302,7 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), previous)
             report = json.loads(report_file.read_text())
             self.assertEqual(report["failure"], "widespread_stream_failures")
-            self.assertEqual(report["validation_reasons"], {"http_429": 1, "http_503": 1, "media_response": 1})
+            self.assertEqual(report["validation_reasons"], {"http_429": 1, "http_503": 1, "hls_sample_usable": 1})
             source.unlink()
             self.assertEqual(subprocess.run(command, capture_output=True).returncode, 1)
             self.assertEqual(output.read_bytes(), previous)
@@ -280,21 +330,31 @@ class ValidationTests(unittest.TestCase):
             source.write_text(playlist)
             subprocess.run(command, check=True, capture_output=True)
             self.addCleanup(self.server.unavailable.clear)
+            self.addCleanup(self.server.removed.clear)
             self.server.unavailable.add("/hls")
+            for _ in range(4):
+                subprocess.run(command, check=True, capture_output=True)
+                self.assertIn("Metro East", output.read_text())
+                evidence = json.loads(report_file.read_text())
+                self.assertEqual(evidence["hls_evidence"]["playback_startup"], "not_verified")
+                self.assertEqual(evidence["carried_forward"], 1)
+                self.assertTrue(all(not v["consecutive_failures"] for v in json.loads(state.read_text()).values()))
+            self.server.unavailable.clear()
+            self.server.removed.add("/hls")
             for streak in range(1, 4):
                 source.write_text(playlist.replace("Metro West", f"Metro West {streak}"))
                 subprocess.run(command, check=True, capture_output=True)
                 report = json.loads(report_file.read_text())
                 entries = output.read_text()
                 self.assertIn(f"Metro West {streak}", entries)
-                self.assertEqual("Metro East" in entries, streak < 3)
-                self.assertEqual(report["carried_forward"], int(streak < 3))
+                self.assertNotIn("Metro East", entries)
+                self.assertEqual(report["carried_forward"], 0)
                 self.assertEqual(report["quarantined"], int(streak == 3))
                 per_feed = json.loads(state.read_text())
                 self.assertEqual(sorted(entry["consecutive_failures"] for entry in per_feed.values()),
                                  [0, streak])
                 self.assertNotIn(self.url, state.read_text())
-            self.server.unavailable.clear()
+            self.server.removed.clear()
             subprocess.run(command, check=True, capture_output=True)
             self.assertIn("Metro East", output.read_text())
             self.assertEqual(json.loads(report_file.read_text())["restored"], 1)
