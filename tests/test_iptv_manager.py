@@ -9,8 +9,8 @@ from threading import Thread
 import unittest
 
 from iptv_manager import (
-    build_playlist, categorize, category_overrides, deduplicate, match_epg,
-    parse_m3u, validate_stream, xmltv_index,
+    Channel, Validation, build_playlist, categorize, category_overrides, deduplicate, match_epg,
+    parse_m3u, update_history, validate_stream, xmltv_index,
 )
 
 
@@ -93,6 +93,54 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(counts, {"existing": 1, "matched": 1, "ambiguous": 1, "unmatched": 1})
         self.assertEqual([channel.attrs.get("tvg-id") for channel in channels],
                          ["west", None, None, "provided"])
+
+
+
+class HistoryUpgradeTests(unittest.TestCase):
+    def test_legacy_temporary_counters_migrate_once(self):
+        entry = Channel("Station", "https://example.invalid/live")
+        results = {entry.url: Validation("temporary", "timeout")}
+        history = {"feed": dict(consecutive_failures=3, seen_available=True,
+                                last_status="temporary")}
+        report = {}
+        self.assertEqual(update_history([entry], ["feed"], results, history, report), [entry])
+        self.assertEqual(history["feed"], dict(consecutive_failures=0, seen_available=True,
+                                              last_status="temporary", failure_policy=2))
+        self.assertEqual((report["carried_forward"], report["quarantined"]), (1, 0))
+
+        results[entry.url] = Validation("broken", "http_404")
+        self.assertEqual(update_history([entry], ["feed"], results, history, report), [])
+        results[entry.url] = Validation("temporary", "timeout")
+        for _ in range(2):
+            self.assertEqual(update_history([entry], ["feed"], results, history, report), [])
+            self.assertEqual(history["feed"]["consecutive_failures"], 1)
+
+    def test_migration_keeps_confirmed_or_versioned_streaks(self):
+        entry = Channel("Station", "https://example.invalid/live")
+        for state in (
+            dict(last_status="broken"),
+            dict(last_status="rejected"),
+            dict(last_status="temporary", failure_policy=2),
+            dict(last_status="temporary", failure_policy=3),
+        ):
+            with self.subTest(state=state):
+                history = {"feed": dict(consecutive_failures=3, seen_available=True, **state)}
+                report = {}
+                results = {entry.url: Validation("temporary", "timeout")}
+                self.assertEqual(update_history([entry], ["feed"], results, history, report), [])
+                expected = dict(last_status="temporary", consecutive_failures=3, seen_available=True,
+                                failure_policy=state.get("failure_policy", 2))
+                self.assertEqual(history["feed"], expected)
+                self.assertEqual(report["quarantined"], 1)
+
+    def test_migration_does_not_carry_unverified_feed_forward(self):
+        entry = Channel("Station", "https://example.invalid/live")
+        history = {"feed": dict(consecutive_failures=3, seen_available=False, last_status="temporary")}
+        report = {}
+        results = {entry.url: Validation("temporary", "timeout")}
+        self.assertEqual(update_history([entry], ["feed"], results, history, report), [])
+        self.assertFalse(history["feed"]["seen_available"])
+        self.assertEqual(report["carried_forward"], 0)
 
 
 class StreamHandler(BaseHTTPRequestHandler):

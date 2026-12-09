@@ -38,6 +38,7 @@ MAX_XMLTV_BYTES = 64 * 1024 * 1024
 GROUP_SEPARATOR = re.compile(r"[;|]")
 FEED_METADATA = ("tvg-id", "tvg-country", "tvg-region", "tvg-language", "tvg-shift")
 QUARANTINE_AFTER = 3
+CONFIRMED_FAILURE_POLICY = 2
 VALIDATION_STATUSES = ("available", "temporary", "broken", "rejected")
 
 
@@ -523,6 +524,10 @@ def update_history(channels: list[Channel], keys: list[str], results: dict,
         status = results[channel.url].status
         failures = previous.get("consecutive_failures", 0)
         seen_available = previous.get("seen_available", False)
+        # Legacy counters counted temporary results as strikes. A legacy
+        # streak ending in a temporary result cannot supply a confirmed count.
+        if "failure_policy" not in previous and previous.get("last_status") == "temporary":
+            failures = 0
         if status == "available":
             counts["restored"] += failures >= QUARANTINE_AFTER
             failures = 0
@@ -537,7 +542,8 @@ def update_history(channels: list[Channel], keys: list[str], results: dict,
                 counts["carried_forward"] += 1
                 playable.append(channel)
         updated[key] = dict(consecutive_failures=failures, seen_available=seen_available,
-                            last_status=status)
+                            last_status=status,
+                            failure_policy=previous.get("failure_policy", CONFIRMED_FAILURE_POLICY))
     history.clear()
     history.update(updated)
     report.update(counts)
