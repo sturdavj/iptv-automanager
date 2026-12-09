@@ -73,18 +73,27 @@ Validation makes a bounded HTTP probe. The report counts these results:
 
 | Result | Meaning |
 | --- | --- |
-| Available | The endpoint returned a detectable HLS manifest or audio/video response. |
+| Available | One HLS media sample passed the checks below, or a direct audio/video response contained bytes. |
 | Temporary | A network error, rate limit, server error, or unexpected response left availability uncertain. |
-| Broken | The endpoint returned HTTP 404 or 410 during the probe. |
+| Broken | The top-level endpoint returned HTTP 404 or 410. |
 | Rejected | The URL or redirect failed the approved-host policy. |
 
-The probe checks manifest availability without fetching HLS segments. A previously
-validated feed stays in the playlist through its first two consecutive temporary
-failures. Broken and rejected feeds are excluded immediately. After three
-consecutive failed probes, a feed is quarantined. Each refresh still probes
-quarantined feeds, and a successful probe resets the streak and restores the
-feed. Alternative endpoints and feeds with distinct regional metadata have
-independent validation streaks.
+For HLS, the validator first recognizes the manifest, then samples one recent
+complete segment and its initialization data when needed. For a master
+playlist it follows one video rendition and its identified default audio
+playlist, if separate. All requests must obey the same approved-host and
+redirect policy. Encrypted and unsupported layouts, child fetch failures,
+and timeouts are inconclusive. The report separates `manifests_reachable`,
+`media_samples_usable` (bounded container checks, not a decode), and
+`playback_startup` (not verified by this job). It does not promise full-master
+startup or Kodi compatibility. Direct audio/video responses use their original
+shallow check and are not counted as HLS media samples.
+
+A previously validated feed with no confirmed failure stays eligible through
+inconclusive results. Temporary results neither add a strike nor reset previous
+confirmed strikes. Broken and rejected top-level feeds are excluded immediately;
+three confirmed failures quarantine the feed. Successful probes restore the feed.
+Widespread-failure protection still preserves the last published playlist.
 
 An input error, an empty configured source, no eligible channels, or a
 widespread outage preserves the last successful playlist. An outage is
