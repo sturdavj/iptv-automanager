@@ -5,6 +5,12 @@ subscription URLs, or secrets belong in this branch, in artifacts, or in logs.
 The existing Worker, Kodi settings, and the public GitHub publishing workflow are
 not modified by this proposal.
 
+GitHub and Cloudflare never host or retransmit television media. The
+organizer may read bounded upstream samples for validation; it does not
+publish those bytes. The Worker serves an authenticated M3U containing direct
+provider URLs. Kodi connects to those providers for playback. This stage
+rejects media paths and does not yet serve a guide file.
+
 ## Stage before cutover
 
 1. Use a separate **private test repository** with this code as its default branch,

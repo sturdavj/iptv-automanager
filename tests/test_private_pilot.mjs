@@ -55,6 +55,18 @@ test('separates credentials and avoids cacheable responses', async () => {
   assert.equal((await call(playlist, 'GET', kodi)).status, 401);
 });
 
+test('the Worker serves direct provider links and never handles media requests', async () => {
+  const { call } = setup();
+  const m3uResponse = await call(playlist, 'GET', kodi);
+  const addresses = (await m3uResponse.text()).trim().split('\n').filter(line => line.startsWith('https:'));
+  assert.deepEqual(addresses, m3u.trim().split('\n').filter(line => line.startsWith('https:')));
+  for (const path of ['/live/ebs/index.m3u8', '/segment.ts', '/proxy', '/guide.xml']) {
+    const denied = await call(path, 'GET', kodi);
+    assert.equal(denied.status, 404);
+    assert.equal(await denied.text(), '');
+  }
+});
+
 test('successful refresh plus failure retains the last good playlist and timestamp', async () => {
   const { call, kv } = setup();
   assert.deepEqual(await (await call(refresh, 'GET', writer)).json(), {});
