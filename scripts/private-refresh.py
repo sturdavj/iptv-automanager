@@ -55,7 +55,12 @@ def run():
         outcome = evidence.get("outcome")
         candidate = {"outcome": outcome, "history": json.loads(state.read_text())}
         if outcome == "updated" and completed.returncode == 0:
-            candidate["playlist"] = playlist.read_text()
+            if evidence.get("eligible_channels") == 1:
+                # The pilot publishes both feeds or neither. A legitimate partial
+                # result still advances history without replacing the snapshot.
+                outcome = candidate["outcome"] = "failed"
+            else:
+                candidate["playlist"] = playlist.read_text()
         elif outcome != "failed" or completed.returncode != 1:
             raise RuntimeError("organizer result inconsistent")
         request("PUT", json.dumps(candidate).encode())

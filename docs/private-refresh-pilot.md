@@ -38,8 +38,8 @@ rejects media paths and does not yet serve a guide file.
 4. Verify a GitHub run with event `schedule` (08:47 UTC nominal) and a newer
    authenticated Worker timestamp. A manual pass is not evidence of a daily-run
    pass. KV stores a single record with the playlist, timestamp and validation
-   history. An unsuccessful organizer run can advance history without replacing
-   the playlist. The pilot uses both approved feeds or retains its last list,
+   history. An unsuccessful organizer run or a single eligible feed can advance
+   history without replacing the playlist. The pilot uses both approved feeds or retains its last list,
    and does not add unapproved feeds. Storage outages fall back to the same
    known-good two-feed seed, behind the same read authentication.
 

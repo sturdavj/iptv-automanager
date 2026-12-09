@@ -135,13 +135,16 @@ import json, os, pathlib, sys
 def path(flag): return pathlib.Path(sys.argv[sys.argv.index(flag)+1])
 assert "PRIVATE_REFRESH_WRITE_TOKEN" not in os.environ
 failed = pathlib.Path("inconclusive").exists()
-path("--report").write_text(json.dumps({"outcome":"failed" if failed else "updated"}))
+partial = pathlib.Path("partial").exists()
+path("--report").write_text(json.dumps({"outcome":"failed" if failed else "updated", "eligible_channels":0 if failed else 1 if partial else 2}))
 state = path("--state")
 history = json.loads(state.read_text())
-if failed: assert history
-history["${'a'.repeat(64)}"] = {"seen_available":True,"consecutive_failures":int(failed),"last_status":"temporary" if failed else "available"}
+if failed or partial: assert history
+history["${'a'.repeat(64)}"] = {"seen_available":True,"consecutive_failures":1 if partial else 0,"last_status":"broken" if partial else "temporary" if failed else "available"}
 state.write_text(json.dumps(history))
-if not failed: path("--output").write_text(${JSON.stringify(m3u)})
+if not failed:
+    complete = ${JSON.stringify(m3u)}
+    path("--output").write_text("\\n".join(complete.splitlines()[:3]) + "\\n" if partial else complete)
 raise SystemExit(int(failed))
 `);
   async function run(writeToken) {
@@ -162,6 +165,15 @@ raise SystemExit(int(failed))
   const first = await call(playlist, 'HEAD', kodi);
   const originalTimestamp = first.headers.get('X-Playlist-Updated-At');
   assert.ok(Number.isFinite(Date.parse(originalTimestamp)));
+  await writeFile(join(home, 'partial'), '');
+  const partial = await run(token);
+  assert.equal(partial.code, 1);
+  assert.match(partial.output, /retained the last good playlist/);
+  const partialHistory = await (await call(refresh, 'GET', writer)).json();
+  assert.equal(partialHistory[feed].last_status, 'broken');
+  assert.equal(partialHistory[feed].consecutive_failures, 1);
+  assert.equal((await call(playlist, 'HEAD', kodi)).headers.get('X-Playlist-Updated-At'), originalTimestamp);
+  await rm(join(home, 'partial'));
   await writeFile(join(home, 'inconclusive'), '');
   const failed = await run(token);
   assert.equal(failed.code, 1);
